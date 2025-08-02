@@ -1,67 +1,65 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8" />
-  <title>FastAPI WS 音频回声示例</title>
+  <meta charset="UTF-8"/>
+  <title>高级 PCM 回声示例</title>
 </head>
 <body>
-  <h2>FastAPI 音频回声实验</h2>
-  <button id="startBtn">开始录音并连线</button>
+  <h2>高级 PCM 回声示例</h2>
+  <button id="startBtn">开始</button>
   <button id="stopBtn" disabled>停止</button>
 
   <script>
-    let socket, mediaRecorder;
-    const startBtn = document.getElementById("startBtn");
-    const stopBtn  = document.getElementById("stopBtn");
+    let audioCtx, micNode, capNode, playNode, socket;
 
-    startBtn.onclick = async () => {
-      // 1. 建立 WebSocket
+    document.getElementById("startBtn").onclick = async () => {
+      // 1. WS
       socket = new WebSocket("ws://localhost:8000/ws");
       socket.binaryType = "arraybuffer";
 
-      socket.addEventListener("open", () => {
-        console.log("🔗 WS 已连接");
-        // 2. 请求麦克风权限
-        navigator.mediaDevices.getUserMedia({ audio: true })
-          .then(stream => {
-            // 3. 用 MediaRecorder 按 100ms 切片
-            mediaRecorder = new MediaRecorder(stream);
-            mediaRecorder.ondataavailable = e => {
-              if (e.data && e.data.size > 0 && socket.readyState === WebSocket.OPEN) {
-                e.data.arrayBuffer().then(buf => {
-                  socket.send(buf);
-                });
-              }
-            };
-            mediaRecorder.start(100); // 每 100ms 触发一次 ondataavailable
-            stopBtn.disabled = false;
-            startBtn.disabled = true;
-          })
-          .catch(err => console.error("👎 无法获取麦克风：", err));
-      });
+      // 2. AudioContext
+      audioCtx = new AudioContext();
+      await audioCtx.audioWorklet.addModule('static/pcm-capture-processor.js');
+      await audioCtx.audioWorklet.addModule('static/pcm-playback-processor.js');
 
-      // 4. 接收后端发回的音频块
-      socket.addEventListener("message", async event => {
-        const arrayBuffer = event.data;
-        // 使用 Web Audio 播放
-        const ac = new AudioContext();
-        ac.decodeAudioData(arrayBuffer, buffer => {
-          const src = ac.createBufferSource();
-          src.buffer = buffer;
-          src.connect(ac.destination);
-          src.start();
-        });
-      });
+      // 3. 创建节点
+      micNode  = audioCtx.createMediaStreamSource(await navigator.mediaDevices.getUserMedia({audio: true}));
+      capNode  = new AudioWorkletNode(audioCtx, 'pcm-capture-processor');
+      playNode = new AudioWorkletNode(audioCtx, 'pcm-playback-processor');
 
-      socket.addEventListener("close", () => console.log("🔌 WS 已关闭"));
-      socket.addEventListener("error", e => console.error("⚠️ WS 错误", e));
+      // 4. 连接管线
+      micNode.connect(capNode);
+      capNode.connect(playNode);       // （可选）本地监听
+      playNode.connect(audioCtx.destination);
+
+      // 5. Capture → WS
+      capNode.port.onmessage = e => {
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(e.data);
+        }
+      };
+
+      // 6. WS → Playback
+      socket.onmessage = e => {
+        playNode.port.postMessage(e.data, [e.data]);
+      };
+
+      socket.onopen = () => {
+        document.getElementById("startBtn").disabled = true;
+        document.getElementById("stopBtn").disabled  = false;
+      };
+      socket.onclose = () => console.log("WS 关闭");
+
     };
 
-    stopBtn.onclick = () => {
-      mediaRecorder.stop();
+    document.getElementById("stopBtn").onclick = () => {
+      micNode.disconnect();
+      capNode.disconnect();
+      playNode.disconnect();
       socket.close();
-      stopBtn.disabled = true;
-      startBtn.disabled = false;
+      audioCtx.close();
+      document.getElementById("startBtn").disabled = false;
+      document.getElementById("stopBtn").disabled  = true;
     };
   </script>
 </body>
